@@ -1,0 +1,14 @@
+artifact_uri: /Users/jackewings/Documents/Hamline/spring_2026/econ_5860/nba-analyics-ml/mlruns/225470655242698008/c9b90543a5b04324a09e609c6c2cd304/artifacts
+end_time: 1777666970099
+entry_point_name: ''
+experiment_id: '225470655242698008'
+lifecycle_stage: active
+run_id: c9b90543a5b04324a09e609c6c2cd304
+run_name: bold-midge-803
+source_name: ''
+source_type: 4
+source_version: ''
+start_time: 1777666968203
+status: 3
+tags: []
+user_id: jackewings

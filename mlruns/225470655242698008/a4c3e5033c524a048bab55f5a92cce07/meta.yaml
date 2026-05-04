@@ -1,0 +1,14 @@
+artifact_uri: /Users/jackewings/Documents/Hamline/spring_2026/econ_5860/nba-analyics-ml/mlruns/225470655242698008/a4c3e5033c524a048bab55f5a92cce07/artifacts
+end_time: 1777668289930
+entry_point_name: ''
+experiment_id: '225470655242698008'
+lifecycle_stage: active
+run_id: a4c3e5033c524a048bab55f5a92cce07
+run_name: capricious-koi-524
+source_name: ''
+source_type: 4
+source_version: ''
+start_time: 1777668288727
+status: 3
+tags: []
+user_id: jackewings

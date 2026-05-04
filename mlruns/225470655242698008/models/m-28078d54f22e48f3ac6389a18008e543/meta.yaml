@@ -1,0 +1,10 @@
+artifact_location: /Users/jackewings/Documents/Hamline/spring_2026/econ_5860/nba-analyics-ml/mlruns/225470655242698008/models/m-28078d54f22e48f3ac6389a18008e543/artifacts
+creation_timestamp: 1777668288772
+experiment_id: '225470655242698008'
+last_updated_timestamp: 1777668289923
+model_id: m-28078d54f22e48f3ac6389a18008e543
+model_type: null
+name: model
+source_run_id: a4c3e5033c524a048bab55f5a92cce07
+status: 2
+status_message: null

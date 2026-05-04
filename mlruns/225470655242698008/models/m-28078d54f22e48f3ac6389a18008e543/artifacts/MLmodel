@@ -1,0 +1,23 @@
+artifact_path: /Users/jackewings/Documents/Hamline/spring_2026/econ_5860/nba-analyics-ml/mlruns/225470655242698008/models/m-28078d54f22e48f3ac6389a18008e543/artifacts
+flavors:
+  python_function:
+    env:
+      conda: conda.yaml
+      virtualenv: python_env.yaml
+    loader_module: mlflow.sklearn
+    model_path: model.pkl
+    predict_fn: predict
+    python_version: 3.12.7
+  sklearn:
+    code: null
+    pickled_model: model.pkl
+    serialization_format: cloudpickle
+    sklearn_version: 1.8.0
+    skops_trusted_types: null
+mlflow_version: 3.11.1
+model_id: m-28078d54f22e48f3ac6389a18008e543
+model_size_bytes: 58487
+model_uuid: m-28078d54f22e48f3ac6389a18008e543
+prompts: null
+run_id: a4c3e5033c524a048bab55f5a92cce07
+utc_time_created: '2026-05-01 20:44:48.797227'
