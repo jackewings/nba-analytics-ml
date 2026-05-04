@@ -24,6 +24,37 @@ from nba_analytics_ml.services.predict import predict_proba
 app = FastAPI(title="NBA Analytics ML API")
 
 
+@app.get("/")
+def root() -> dict[str, str]:
+    return {
+        "service": "nba-analytics-ml-api",
+        "status": "ok",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+@app.get("/health")
+def health() -> dict[str, object]:
+    settings = Settings()
+    s2d_path = Path(settings.team_s2d_parquet)
+    model_uri = settings.model_uri
+
+    model_uri_is_path = bool(model_uri) and (":/" not in str(model_uri))
+    model_path_exists = bool(model_uri) and (Path(model_uri).exists() if model_uri_is_path else None)
+
+    return {
+        "service": "nba-analytics-ml-api",
+        "status": "ok",
+        "mlflow_tracking_uri": settings.mlflow_tracking_uri,
+        "team_s2d_parquet": str(s2d_path),
+        "team_s2d_exists": s2d_path.exists(),
+        "model_uri": model_uri,
+        "model_uri_is_path": model_uri_is_path,
+        "model_path_exists": model_path_exists,
+    }
+
+
 @app.on_event("startup")
 def _startup() -> None:
     settings = Settings()
