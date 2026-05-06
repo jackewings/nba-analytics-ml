@@ -208,6 +208,11 @@ In Render Environment for the Streamlit service, set:
 
 - `API_URL=https://<your-api-service>.onrender.com`
 
+The app accepts either the base URL (recommended) or the full predict endpoint:
+
+- Base: `https://<your-api-service>.onrender.com`
+- Also OK: `https://<your-api-service>.onrender.com/predict`
+
 After that, your public app URL will be:
 
 - `https://<your-streamlit-service>.onrender.com`

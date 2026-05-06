@@ -30,6 +30,59 @@ settings = Settings()
 st.title("NBA Analytics + ML")
 
 
+PRETTY_COLS: dict[str, str] = {
+    "season": "Season",
+    "games": "GP",
+    "teamDisplayName": "Team",
+    "team_id": "Team ID",
+    "opp_team_id": "Opp ID",
+    "game_id": "Game ID",
+    "matchup": "Matchup",
+    "home_win_pct": "Home Win %",
+    "away_win_pct": "Away Win %",
+    "points": "PTS",
+    "reboundsTotal": "REB",
+    "assists": "AST",
+    "turnovers": "TOV",
+    "steals": "STL",
+    "blocks": "BLK",
+    "fieldGoalsMade": "FGM",
+    "fieldGoalsAttempted": "FGA",
+    "fieldGoalsPercentage": "FG%",
+    "threePointersMade": "3PM",
+    "threePointersAttempted": "3PA",
+    "threePointersPercentage": "3P%",
+    "freeThrowsMade": "FTM",
+    "freeThrowsAttempted": "FTA",
+    "freeThrowsPercentage": "FT%",
+    "pace": "PACE",
+    "offensiveRating": "ORtg",
+    "defensiveRating": "DRtg",
+    "netRating": "NetRtg",
+    "trueShootingPercentage": "TS%",
+    "effectiveFieldGoalPercentage": "eFG%",
+    "usageRate": "USG%",
+    "points_per_game": "PTS/G",
+    "reboundsTotal_per_game": "REB/G",
+    "assists_per_game": "AST/G",
+    "turnovers_per_game": "TOV/G",
+    "steals_per_game": "STL/G",
+    "blocks_per_game": "BLK/G",
+    "fieldGoalsMade_per_game": "FGM/G",
+    "fieldGoalsAttempted_per_game": "FGA/G",
+    "threePointersMade_per_game": "3PM/G",
+    "threePointersAttempted_per_game": "3PA/G",
+    "freeThrowsMade_per_game": "FTM/G",
+    "freeThrowsAttempted_per_game": "FTA/G",
+}
+
+
+def _pretty(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    return df.rename(columns={c: PRETTY_COLS.get(c, c) for c in df.columns})
+
+
 def _guess_lan_ip() -> str | None:
     with contextlib.suppress(Exception):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -44,6 +97,81 @@ def _guess_lan_ip() -> str | None:
 lan_ip = _guess_lan_ip()
 default_api_url = os.environ.get("API_URL") or (f"http://{lan_ip}:8000" if lan_ip else "http://127.0.0.1:8000")
 api_url = st.sidebar.text_input("API URL", value=default_api_url)
+
+
+def _predict_endpoint(url: str) -> str:
+    base = (url or "").strip()
+    base = base.rstrip("/")
+    if base.endswith("/predict"):
+        return base
+    return f"{base}/predict"
+
+
+predict_url = _predict_endpoint(api_url)
+
+
+@st.cache_data(ttl=60 * 60)
+def _fetch_scoreboard(game_date_iso: str) -> pd.DataFrame:
+    game_date = date.fromisoformat(game_date_iso)
+
+    # Prefer v3; fall back to v2.
+    try:
+        from nba_api.stats.endpoints import scoreboardv3
+
+        sb3 = scoreboardv3.ScoreboardV3(game_date=game_date.strftime("%m/%d/%Y"))
+        d = sb3.get_dict()
+        games = d.get("scoreboard", {}).get("games", [])
+        out = pd.DataFrame(
+            [
+                {
+                    "game_id": g.get("gameId"),
+                    "home_team_id": g.get("homeTeam", {}).get("teamId"),
+                    "away_team_id": g.get("awayTeam", {}).get("teamId"),
+                    "game_date": game_date,
+                }
+                for g in games
+            ]
+        )
+        if not out.empty:
+            out["game_id"] = out["game_id"].astype(str)
+            out["home_team_id"] = out["home_team_id"].astype(int)
+            out["away_team_id"] = out["away_team_id"].astype(int)
+        return out
+    except Exception:
+        from nba_api.stats.endpoints import scoreboardv2
+
+        sb2 = scoreboardv2.ScoreboardV2(game_date=game_date.strftime("%m/%d/%Y"))
+        games = sb2.game_header.get_data_frame()
+        if games.empty:
+            return pd.DataFrame(columns=["game_id", "home_team_id", "away_team_id", "game_date"])
+
+        out = games[["GAME_ID", "GAME_DATE_EST", "HOME_TEAM_ID", "VISITOR_TEAM_ID"]].copy()
+        out = out.rename(
+            columns={
+                "GAME_ID": "game_id",
+                "HOME_TEAM_ID": "home_team_id",
+                "VISITOR_TEAM_ID": "away_team_id",
+            }
+        )
+        out["game_date"] = pd.to_datetime(out["GAME_DATE_EST"]).dt.date
+        out = out.drop(columns=["GAME_DATE_EST"])
+        out["game_id"] = out["game_id"].astype(str)
+        out["home_team_id"] = out["home_team_id"].astype(int)
+        out["away_team_id"] = out["away_team_id"].astype(int)
+        return out
+
+
+def _load_or_fetch_today_games(today_path: Path) -> tuple[pd.DataFrame, str | None]:
+    if today_path.exists():
+        return pd.read_parquet(today_path), None
+
+    try:
+        games_today = _fetch_scoreboard(date.today().isoformat())
+        today_path.parent.mkdir(parents=True, exist_ok=True)
+        games_today.to_parquet(today_path, index=False)
+        return games_today, "Schedule cache was missing; fetched live from nba_api and cached it."
+    except Exception as e:  # noqa: BLE001
+        return pd.DataFrame(), f"Schedule cache missing and live fetch failed: {e}"
 
 
 @st.cache_data
@@ -247,13 +375,21 @@ with teams_tab:
 
         st.markdown("#### Totals")
         if totals_cols:
-            st.dataframe(show[totals_cols].sort_values(["season", "teamDisplayName"]), use_container_width=True)
+            pretty = _pretty(show[totals_cols])
+            sort_cols = [c for c in ["Season", "Team"] if c in pretty.columns]
+            if sort_cols:
+                pretty = pretty.sort_values(sort_cols)
+            st.dataframe(pretty, use_container_width=True)
         else:
             st.info("No total stats available.")
 
         st.markdown("#### Per Game / Rates")
         if per_game_cols:
-            st.dataframe(show[per_game_cols].sort_values(["season", "teamDisplayName"]), use_container_width=True)
+            pretty = _pretty(show[per_game_cols])
+            sort_cols = [c for c in ["Season", "Team"] if c in pretty.columns]
+            if sort_cols:
+                pretty = pretty.sort_values(sort_cols)
+            st.dataframe(pretty, use_container_width=True)
         else:
             st.info("No per-game stats available.")
 
@@ -281,7 +417,7 @@ with teams_tab:
                     b_row[["teamDisplayName", *metrics]].set_index("teamDisplayName"),
                 ])
                 out.loc["Diff (A - B)"] = out.loc[team_a] - out.loc[team_b]
-                st.dataframe(out.round(3), use_container_width=True)
+                st.dataframe(_pretty(out).round(3), use_container_width=True)
             else:
                 st.info("Not enough data to compare those teams for the selected season.")
 
@@ -358,6 +494,10 @@ with players_tab:
             show = show[show["season"] == season]
         show = show[show["games"] >= min_games]
 
+        if {"firstName", "familyName"}.issubset(show.columns) and "Player" not in show.columns:
+            show = show.copy()
+            show["Player"] = (show["firstName"].astype(str).str.strip() + " " + show["familyName"].astype(str).str.strip()).str.strip()
+
         if team_filter != "All teams" and "teamDisplayName" in show.columns:
             show = show[show["teamDisplayName"] == team_filter]
 
@@ -366,9 +506,9 @@ with players_tab:
             full = (show["firstName"].astype(str) + " " + show["familyName"].astype(str)).str.lower()
             show = show[full.str.contains(q, na=False)]
 
-        id_cols = [c for c in ["season", "teamDisplayName", "firstName", "familyName", "games"] if c in show.columns]
+        id_cols = [c for c in ["season", "teamDisplayName", "Player", "games"] if c in show.columns]
         totals_cols = id_cols + [c for c in ["points", "reboundsTotal", "assists", "steals", "blocks", "turnovers"] if c in show.columns]
-        per_game_cols = [c for c in ["season", "teamDisplayName", "firstName", "familyName", "games"] if c in show.columns]
+        per_game_cols = [c for c in ["season", "teamDisplayName", "Player", "games"] if c in show.columns]
         per_game_cols += [c for c in ["points_per_game", "reboundsTotal_per_game", "assists_per_game", "steals_per_game", "blocks_per_game", "turnovers_per_game"] if c in show.columns]
         per_game_cols += [
             c
@@ -389,14 +529,18 @@ with players_tab:
         st.markdown("#### Totals")
         if totals_cols:
             sort_col = "points" if "points" in totals_cols else totals_cols[-1]
-            st.dataframe(show[totals_cols].sort_values(sort_col, ascending=False).head(50), use_container_width=True)
+            disp = show[totals_cols].copy()
+            disp = disp.drop(columns=[c for c in ["firstName", "familyName"] if c in disp.columns])
+            st.dataframe(_pretty(disp).sort_values(PRETTY_COLS.get(sort_col, sort_col), ascending=False).head(50), use_container_width=True)
         else:
             st.info("No total stats available.")
 
         st.markdown("#### Per Game")
         if per_game_cols:
             sort_col = "points_per_game" if "points_per_game" in per_game_cols else per_game_cols[-1]
-            st.dataframe(show[per_game_cols].sort_values(sort_col, ascending=False).head(50), use_container_width=True)
+            disp = show[per_game_cols].copy()
+            disp = disp.drop(columns=[c for c in ["firstName", "familyName"] if c in disp.columns])
+            st.dataframe(_pretty(disp).sort_values(PRETTY_COLS.get(sort_col, sort_col), ascending=False).head(50), use_container_width=True)
         else:
             st.info("No per-game stats available.")
 
@@ -424,7 +568,86 @@ with players_tab:
         if stat_col in lb.columns:
             lb = lb.sort_values(stat_col, ascending=False).head(25)
             cols = [c for c in ["season", "firstName", "familyName", "teamDisplayName", "games", stat_col] if c in lb.columns]
-            st.dataframe(lb[cols].rename(columns={stat_col: stat_label}), use_container_width=True)
+            lb_disp = lb[cols].copy()
+            if {"firstName", "familyName"}.issubset(lb_disp.columns):
+                lb_disp["Player"] = (lb_disp["firstName"].astype(str).str.strip() + " " + lb_disp["familyName"].astype(str).str.strip()).str.strip()
+                lb_disp = lb_disp.drop(columns=[c for c in ["firstName", "familyName"] if c in lb_disp.columns])
+            lb_disp = lb_disp.rename(columns={stat_col: stat_label})
+            st.dataframe(_pretty(lb_disp), use_container_width=True)
+
+    st.subheader("Player Comparison")
+    if player_season_summary.empty:
+        st.info("Not enough player data to compare.")
+    else:
+        if season == "All seasons":
+            st.caption(f"Comparison uses {season_single} (select a single season to change this).")
+
+        comp_base = player_season_summary[player_season_summary["season"] == season_single].copy() if "season" in player_season_summary.columns else player_season_summary.copy()
+        if comp_base.empty:
+            st.info("No players available for that season.")
+        else:
+            has_team = "teamDisplayName" in comp_base.columns
+            comp_base["player_label"] = (
+                comp_base["firstName"].astype(str).str.strip()
+                + " "
+                + comp_base["familyName"].astype(str).str.strip()
+                + (" (" + comp_base["teamDisplayName"].astype(str).str.strip() + ")" if has_team else "")
+            ).str.strip()
+
+            key_cols = ["personId"] + (["teamDisplayName"] if has_team else [])
+            uniq = comp_base[["player_label", *key_cols]].dropna().drop_duplicates().sort_values("player_label")
+            options = [(r.player_label, *[getattr(r, c) for c in key_cols]) for r in uniq.itertuples(index=False)]
+
+            c1, c2 = st.columns(2)
+            with c1:
+                p_a = st.selectbox("Player A", options=options, format_func=lambda x: x[0], index=0)
+            with c2:
+                p_b = st.selectbox("Player B", options=options, format_func=lambda x: x[0], index=min(1, len(options) - 1))
+
+            metric_candidates = [
+                c
+                for c in [
+                    "points_per_game",
+                    "reboundsTotal_per_game",
+                    "assists_per_game",
+                    "turnovers_per_game",
+                    "netRating",
+                    "usageRate",
+                    "trueShootingPercentage",
+                    "effectiveFieldGoalPercentage",
+                    "offensiveRating",
+                    "defensiveRating",
+                    "threePointersPercentage",
+                    "fieldGoalsPercentage",
+                    "freeThrowsPercentage",
+                ]
+                if c in comp_base.columns
+            ]
+            metrics = st.multiselect("Metrics", options=metric_candidates, default=metric_candidates[:4])
+
+            if metrics:
+                label_a, *keys_a = p_a
+                label_b, *keys_b = p_b
+
+                a_mask = comp_base["personId"].astype(str) == str(keys_a[0])
+                b_mask = comp_base["personId"].astype(str) == str(keys_b[0])
+                if has_team:
+                    a_mask &= comp_base["teamDisplayName"].astype(str) == str(keys_a[1])
+                    b_mask &= comp_base["teamDisplayName"].astype(str) == str(keys_b[1])
+
+                a_row = comp_base[a_mask].head(1)
+                b_row = comp_base[b_mask].head(1)
+
+                if a_row.empty or b_row.empty:
+                    st.info("Not enough data to compare those players.")
+                else:
+                    comp = pd.DataFrame(
+                        [a_row.iloc[0][metrics], b_row.iloc[0][metrics]],
+                        index=[label_a, label_b],
+                    )
+                    comp = comp.apply(pd.to_numeric, errors="coerce")
+                    comp.loc["Diff (A - B)"] = comp.iloc[0] - comp.iloc[1]
+                    st.dataframe(_pretty(comp).round(3), use_container_width=True)
 
 
 with games_tab:
@@ -440,53 +663,53 @@ with games_tab:
 
     cache_dir = Path(settings.schedule_cache_dir)
     today_path = cache_dir / f"games_{date.today().isoformat()}.parquet"
-    if today_path.exists():
-        st.write(f"Using cached schedule: {today_path}")
-        games_today = pd.read_parquet(today_path)
-        if games_today.empty:
-            st.info("No games found in today’s cache.")
+    games_today, schedule_note = _load_or_fetch_today_games(today_path)
+    if schedule_note:
+        if "failed" in schedule_note.lower():
+            st.warning(schedule_note)
+            st.caption("If you’re deploying on a cloud host, nba_api requests can sometimes be blocked. As a fallback, you can generate the cache locally with `uv run python scripts/cache_schedule.py`.")
         else:
-            rows = []
-            for _, g in games_today.iterrows():
-                home_id = int(g["home_team_id"])
-                away_id = int(g["away_team_id"])
+            st.info(schedule_note)
 
-                home_name = team_lookup.get(home_id, str(home_id))
-                away_name = team_lookup.get(away_id, str(away_id))
-
-                try:
-                    resp = requests.post(
-                        f"{api_url}/predict",
-                        json={"season": season_single, "team_id": home_id, "opp_team_id": away_id},
-                        timeout=30,
-                    )
-                    if resp.status_code == 200:
-                        p_home = float(resp.json()["win_probability"])
-                    else:
-                        p_home = float("nan")
-                except Exception:
-                    p_home = float("nan")
-
-                rows.append(
-                    {
-                        "game_id": g.get("GAME_ID") if "GAME_ID" in games_today.columns else g.get("game_id"),
-                        "home_team": home_name,
-                        "away_team": away_name,
-                        "home_team_id": home_id,
-                        "away_team_id": away_id,
-                        "home_win_pct": None if pd.isna(p_home) else round(100 * p_home, 1),
-                        "away_win_pct": None if pd.isna(p_home) else round(100 * (1 - p_home), 1),
-                    }
-                )
-
-            out = pd.DataFrame(rows)
-            out["matchup"] = out["away_team"].astype(str) + " @ " + out["home_team"].astype(str)
-            out = out[["game_id", "matchup", "home_win_pct", "away_win_pct"]]
-            st.dataframe(out, use_container_width=True)
+    if games_today.empty:
+        st.info("No games available for today.")
     else:
-        st.warning(
-            "Today’s schedule cache is missing. Run `uv run python scripts/cache_schedule.py` first."
-        )
+        st.write(f"Schedule cache path: {today_path}")
+        rows = []
+        for _, g in games_today.iterrows():
+            home_id = int(g["home_team_id"])
+            away_id = int(g["away_team_id"])
+
+            home_name = team_lookup.get(home_id, str(home_id))
+            away_name = team_lookup.get(away_id, str(away_id))
+
+            try:
+                resp = requests.post(
+                    predict_url,
+                    json={"season": season_single, "team_id": home_id, "opp_team_id": away_id},
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    p_home = float(resp.json()["win_probability"])
+                else:
+                    p_home = float("nan")
+            except Exception:
+                p_home = float("nan")
+
+            rows.append(
+                {
+                    "game_id": g.get("game_id"),
+                    "home_team": home_name,
+                    "away_team": away_name,
+                    "home_win_pct": None if pd.isna(p_home) else round(100 * p_home, 1),
+                    "away_win_pct": None if pd.isna(p_home) else round(100 * (1 - p_home), 1),
+                }
+            )
+
+        out = pd.DataFrame(rows)
+        out["matchup"] = out["away_team"].astype(str) + " @ " + out["home_team"].astype(str)
+        out = out[["game_id", "matchup", "home_win_pct", "away_win_pct"]]
+        st.dataframe(_pretty(out), use_container_width=True)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -504,7 +727,7 @@ with games_tab:
             _, team_id = team_label
             _, opp_team_id = opp_label
             resp = requests.post(
-                f"{api_url}/predict",
+                predict_url,
                 json={"season": season_single, "team_id": int(team_id), "opp_team_id": int(opp_team_id)},
                 timeout=30,
             )
