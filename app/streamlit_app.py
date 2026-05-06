@@ -11,6 +11,7 @@ import altair as alt
 import pandas as pd
 import requests
 import streamlit as st
+import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -108,6 +109,28 @@ def _predict_endpoint(url: str) -> str:
 
 
 predict_url = _predict_endpoint(api_url)
+
+
+def _post_predict(payload: dict, *, timeout_s: int = 90, retries: int = 2) -> tuple[float | None, str | None]:
+    last_err: str | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.post(predict_url, json=payload, timeout=timeout_s)
+            if resp.status_code != 200:
+                last_err = f"API {resp.status_code}: {resp.text[:500]}"
+            else:
+                data = resp.json()
+                if "win_probability" not in data:
+                    last_err = f"API response missing win_probability: {str(data)[:500]}"
+                else:
+                    return float(data["win_probability"]), None
+        except Exception as e:  # noqa: BLE001
+            last_err = str(e)
+
+        if attempt < retries:
+            time.sleep(0.6 * attempt)
+
+    return None, last_err
 
 
 @st.cache_data(ttl=60 * 60)
@@ -676,6 +699,7 @@ with games_tab:
     else:
         st.write(f"Schedule cache path: {today_path}")
         rows = []
+        errors: list[str] = []
         for _, g in games_today.iterrows():
             home_id = int(g["home_team_id"])
             away_id = int(g["away_team_id"])
@@ -683,33 +707,35 @@ with games_tab:
             home_name = team_lookup.get(home_id, str(home_id))
             away_name = team_lookup.get(away_id, str(away_id))
 
-            try:
-                resp = requests.post(
-                    predict_url,
-                    json={"season": season_single, "team_id": home_id, "opp_team_id": away_id},
-                    timeout=30,
-                )
-                if resp.status_code == 200:
-                    p_home = float(resp.json()["win_probability"])
-                else:
-                    p_home = float("nan")
-            except Exception:
-                p_home = float("nan")
+            p_home, err = _post_predict(
+                {"season": season_single, "team_id": home_id, "opp_team_id": away_id},
+                timeout_s=90,
+                retries=2,
+            )
+            if err:
+                errors.append(f"{away_name} @ {home_name}: {err}")
 
             rows.append(
                 {
                     "game_id": g.get("game_id"),
                     "home_team": home_name,
                     "away_team": away_name,
-                    "home_win_pct": None if pd.isna(p_home) else round(100 * p_home, 1),
-                    "away_win_pct": None if pd.isna(p_home) else round(100 * (1 - p_home), 1),
+                    "home_win_pct": None if p_home is None else round(100 * p_home, 1),
+                    "away_win_pct": None if p_home is None else round(100 * (1 - p_home), 1),
+                    "api_error": None if err is None else err,
                 }
             )
 
         out = pd.DataFrame(rows)
         out["matchup"] = out["away_team"].astype(str) + " @ " + out["home_team"].astype(str)
-        out = out[["game_id", "matchup", "home_win_pct", "away_win_pct"]]
-        st.dataframe(_pretty(out), use_container_width=True)
+        show_cols = ["game_id", "matchup", "home_win_pct", "away_win_pct"]
+        if "api_error" in out.columns and out["api_error"].notna().any():
+            show_cols.append("api_error")
+            st.warning(
+                "Some predictions failed (often due to API cold start or an incorrect API URL). "
+                "See the 'api_error' column for details."
+            )
+        st.dataframe(_pretty(out[show_cols]), use_container_width=True)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -726,15 +752,14 @@ with games_tab:
         try:
             _, team_id = team_label
             _, opp_team_id = opp_label
-            resp = requests.post(
-                predict_url,
-                json={"season": season_single, "team_id": int(team_id), "opp_team_id": int(opp_team_id)},
-                timeout=30,
+            p, err = _post_predict(
+                {"season": season_single, "team_id": int(team_id), "opp_team_id": int(opp_team_id)},
+                timeout_s=90,
+                retries=2,
             )
-            if resp.status_code != 200:
-                st.error(f"API error {resp.status_code}: {resp.text}")
+            if err:
+                st.error(err)
             else:
-                data = resp.json()
-                st.metric("Win Probability", f"{100*data['win_probability']:.1f}%")
+                st.metric("Win Probability", f"{100*p:.1f}%")
         except Exception as e:
-            st.error(str(e))
+            st.exception(e)
