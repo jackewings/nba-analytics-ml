@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
@@ -22,6 +23,13 @@ from nba_analytics_ml.services.predict import predict_proba
 
 
 app = FastAPI(title="NBA Analytics ML API")
+
+
+_CACHED_S2D_DF: pd.DataFrame | None = None
+_CACHED_S2D_PATH: str | None = None
+_CACHED_MODEL: Any | None = None
+_CACHED_MODEL_URI: str | None = None
+_CACHED_TEAM_POST_COLS: list[str] | None = None
 
 
 @app.get("/")
@@ -60,6 +68,47 @@ def _startup() -> None:
     settings = Settings()
     configure_mlflow(settings.mlflow_tracking_uri)
 
+    # Best-effort warmup so the first request doesn't pay the full load cost.
+    # If artifacts aren't present yet, requests will surface a clear HTTP error.
+    with pd.option_context("mode.copy_on_write", True):
+        try:
+            _ensure_cached_assets(settings)
+        except Exception:
+            pass
+
+
+def _ensure_cached_assets(settings: Settings) -> tuple[pd.DataFrame, Any, list[str]]:
+    global _CACHED_S2D_DF, _CACHED_S2D_PATH, _CACHED_MODEL, _CACHED_MODEL_URI, _CACHED_TEAM_POST_COLS
+
+    s2d_path = str(settings.team_s2d_parquet)
+    model_uri = settings.model_uri
+
+    if not model_uri:
+        raise HTTPException(status_code=500, detail="MODEL_URI is not set")
+
+    need_reload_s2d = _CACHED_S2D_DF is None or _CACHED_S2D_PATH != s2d_path
+    need_reload_model = _CACHED_MODEL is None or _CACHED_MODEL_URI != model_uri
+
+    if need_reload_s2d:
+        path = Path(s2d_path)
+        if not path.exists():
+            raise HTTPException(status_code=500, detail=f"Team S2D dataset not found: {path}")
+        _CACHED_S2D_DF = read_parquet(path)
+        _CACHED_S2D_PATH = s2d_path
+        _CACHED_TEAM_POST_COLS = [c for c in _CACHED_S2D_DF.columns if c.startswith("s2d_post_")]
+        if not _CACHED_TEAM_POST_COLS:
+            raise HTTPException(status_code=500, detail="TEAM_S2D_PARQUET missing s2d_post_* columns")
+
+    if need_reload_model:
+        _CACHED_MODEL = load_model(model_uri)
+        _CACHED_MODEL_URI = model_uri
+
+    # mypy/pylance: these are guaranteed by the checks above
+    assert _CACHED_S2D_DF is not None
+    assert _CACHED_MODEL is not None
+    assert _CACHED_TEAM_POST_COLS is not None
+    return _CACHED_S2D_DF, _CACHED_MODEL, _CACHED_TEAM_POST_COLS
+
 
 def _latest_post_snapshot(s2d_df: pd.DataFrame, *, season: str, team_id: int) -> pd.Series:
     df = s2d_df[(s2d_df["season"] == season) & (s2d_df["teamId"] == team_id)]
@@ -73,7 +122,7 @@ def _build_inference_row(*, s2d_df: pd.DataFrame, season: str, team_id: int, opp
     team_row = _latest_post_snapshot(s2d_df, season=season, team_id=team_id)
     opp_row = _latest_post_snapshot(s2d_df, season=season, team_id=opp_team_id)
 
-    team_post_cols = [c for c in s2d_df.columns if c.startswith("s2d_post_")]
+    team_post_cols = _CACHED_TEAM_POST_COLS or [c for c in s2d_df.columns if c.startswith("s2d_post_")]
     if not team_post_cols:
         raise HTTPException(status_code=500, detail="TEAM_S2D_PARQUET missing s2d_post_* columns")
 
@@ -90,19 +139,7 @@ def _build_inference_row(*, s2d_df: pd.DataFrame, season: str, team_id: int, opp
 def predict(req: PredictRequest) -> PredictResponse:
     settings = Settings()
 
-    s2d_path = Path(settings.team_s2d_parquet)
-    if not s2d_path.exists():
-        raise HTTPException(status_code=500, detail=f"Team S2D dataset not found: {s2d_path}")
-
-    model_uri = settings.model_uri
-    if not model_uri:
-        raise HTTPException(
-            status_code=500,
-            detail="MODEL_URI is not set. Train a model and set MODEL_URI to runs:/<run_id>/model (or similar).",
-        )
-
-    s2d_df = read_parquet(s2d_path)
-    model = load_model(model_uri)
+    s2d_df, model, _ = _ensure_cached_assets(settings)
 
     features_row = _build_inference_row(
         s2d_df=s2d_df,
